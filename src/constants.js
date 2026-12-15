@@ -6,7 +6,7 @@
 /** Key used both in extensionSettings (UI preferences only) and in chatMetadata (all story state). */
 export const EXT_ID = 'essentia_story_architecture';
 export const EXT_NAME = 'Essentia Story Architecture';
-export const EXT_VERSION = '1.0.3';
+export const EXT_VERSION = '1.0.5';
 
 /** Version of the story-state shape. Bump together with a new entry in migrate.js. */
 export const STATE_SCHEMA_VERSION = 1;

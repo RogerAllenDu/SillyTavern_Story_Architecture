@@ -1,6 +1,6 @@
 {
     "name": "essentia-story-architecture",
-    "version": "1.0.4",
+    "version": "1.0.5",
     "private": true,
     "type": "module",
     "description": "SillyTavern UI extension: per-chat story-state manager (not an author).",

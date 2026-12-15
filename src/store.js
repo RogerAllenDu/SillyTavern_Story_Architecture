@@ -115,7 +115,7 @@ async function readSavedEnvelope(ctx) {
     if (!id || !ctx.getRequestHeaders || (!ctx.groupId && !ch)) return undefined;
     const url = ctx.groupId ? '/api/chats/group/get' : '/api/chats/get';
     const body = ctx.groupId ? { id } : {
-        ch_name: ch.name, avatar_url: ch.avatar, file_name: String(id).replace(/\\.jsonl$/, ''),
+        ch_name: ch.name, avatar_url: ch.avatar, file_name: String(id).replace(/\.jsonl$/, ''),
     };
     const res = await fetch(url, { method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-store', body: JSON.stringify(body) });
     if (!res.ok) throw new Error(`Chat readback failed (${res.status})`);
@@ -134,7 +134,8 @@ export async function persist(ctx = getCtx()) {
         // Some ST versions defer metadata saves or skip greeting-only chats.
         // Prefer the exposed full-chat save when available; never write a raw chat
         // file ourselves, since that could bypass ST's integrity protections.
-        if (typeof ctx.saveChat === 'function' && sameChat()) await ctx.saveChat();
+        if (typeof ctx.saveChatConditional === 'function' && sameChat()) await ctx.saveChatConditional();
+        else if (typeof ctx.saveChat === 'function' && sameChat()) await ctx.saveChat();
         for (const delay of [0, 350, 900, 1800]) {
             if (delay) await new Promise(resolve => setTimeout(resolve, delay));
             if (!sameChat()) throw new Error('Chat switched during save verification');
@@ -142,7 +143,8 @@ export async function persist(ctx = getCtx()) {
             const saved = await readSavedEnvelope(ctx);
             if (saved === undefined) {
                 dbgLog('warn', 'Server readback unavailable in this context; save not independently verified.');
-                return true;
+                if (typeof document !== 'undefined') throw new Error('Chat identity or request headers unavailable for verification');
+                return true; // headless test context
             }
             if (JSON.stringify(saved) === expected) {
                 dbgLog('info', 'Story State verified in server chat file.');

@@ -62,7 +62,7 @@ await t('greeting-only chat persists via full save and reloads from serialized s
     w.ctx.characterId = 0;
     w.ctx.getRequestHeaders = () => ({});
     w.ctx.saveMetadata = async () => {}; // emulate a skipped/deferred metadata save
-    w.ctx.saveChat = async () => { disk = JSON.parse(JSON.stringify(w.ctx.chatMetadata)); };
+    w.ctx.saveChatConditional = async () => { disk = JSON.parse(JSON.stringify(w.ctx.chatMetadata)); };
     const oldFetch = globalThis.fetch;
     globalThis.fetch = async () => ({ ok: true, json: async () => [{ chat_metadata: disk }] });
     try {

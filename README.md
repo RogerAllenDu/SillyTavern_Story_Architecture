@@ -1,4 +1,4 @@
-# Essentia Story Architecture (SillyTavern UI extension) — v1.0.3
+# Essentia Story Architecture (SillyTavern UI extension) — v1.0.5
 
 A **story-state manager**, not an author. It keeps the *structure* of an ongoing fantasy novel (series objective, arcs,
 threads, character arcs, heroine relationship states, progression, factions, continuity) in the **current chat's metadata**,
