@@ -5,15 +5,24 @@
 ```
 cd essentia-story-architecture
 node test/run-tests.mjs     # 38 unit tests: validation, migration, JSON parsing, grounding, agency guard, injection, anchors, schema
-node test/harness.mjs       # 24 integration tests with a fake ST context: isolation, injection, reconcile, errors, swipes, branches
+node test/harness.mjs       # 26 mocked integration tests
+node test/persistence.mjs   # 8 process-restart persistence scenarios (file-backed mocks)
 ```
+
+## Persistence acceptance (live ST)
+
+1. Open the *saved* V3 chat (not New Chat). Check `v1.1.0` and the exact avatar/chat ID in the panel. The packaged state should be present without initialization.
+2. Change the per-chat auto-update interval to 4. Confirm the panel reports a verified server save or browser recovery. Reload the same URL. Arc, objective, and interval must survive. Set interval back to 3 and reload again.
+3. After a normal generated reply, update the state; reload and verify the revision/result and objective survive. Repeat after restarting the ST server, using the same browser/profile/origin.
+4. Open a different chat or branch; it must not inherit this chat's state. Return to the saved V3 chat and confirm it is restored.
+5. Browser-recovery-only is not the same as verified native disk persistence. Export full Story State if the panel reports browser recovery. If both stores fail or the ID changes after reload, capture the panel and the server version, and export current user data after a save. Do not keep reinitializing.
 
 ## B. Manual, in SillyTavern (≈20 min). Use a throw-away character + a model you can afford to call.
 
 | # | Do | Expect |
 |---|---|---|
 | 1 | Install, reload, open the wand menu → *Story Architecture* | Panel appears: “This chat has no Story State”. Extensions drawer shows the settings. |
-| 2 | Click **Initialise**, name `Dragon`, set a series title/objective | Panel shows objective. Open chat file (`data/<user>/chats/...jsonl`, first line) → `chat_metadata.essentia_story_architecture` exists. `settings.json` has **no** state. |
+| 2 | Click **Initialise**, name `Dragon`, set a series title/objective | Panel shows objective. Open chat file (`data/<user>/chats/...jsonl`, first line) → `chat_metadata.essentia_story_architecture` exists. The chat-specific recovery mirror may also exist in `settings.json`; its keys are exact saved-chat identities. |
 | 3 | Arcs → *New arc* (title, status active, immediate objective). Make it main | Panel “Active arc” shows it with Edit/Archive. |
 | 4 | Enable **Debug mode**, send a message, then Debug → *Last injection* | Exact `[STORY STATE …][/STORY STATE]` text with your arc; “MAIN ARC: …”. Chat history unchanged. |
 | 5 | Set injection to *After main prompt*, resend; check Prompt Itemization (🧾 on a message) | Block appears where configured. |

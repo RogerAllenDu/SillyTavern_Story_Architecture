@@ -202,6 +202,7 @@ export async function runReconcile({ manual = false } = {}) {
         }
         const chat = ctx.chat;
         const state = getState();
+        const stateRevision = state.revision;
         const fps = new Map(plan.indices.map(i => [i, fingerprintMessage(chat[i])]));
         rec.window = { start: plan.start, end: plan.end, messages: plan.indices.length, capped: plan.capped };
         if (plan.capped) rec.warnings.push(`Window capped to ${settings.windowMaxMessages} messages; older unreconciled events were not examined.`);
@@ -226,6 +227,7 @@ export async function runReconcile({ manual = false } = {}) {
         // ── staleness: did the user switch chats / swipe / edit / delete while we waited? ──
         const liveChat = getCtx().chat ?? [];
         if (myEpoch !== getEpoch() || key !== chatKey()) throw Object.assign(new Error('Chat changed during the update; result discarded.'), { discard: true });
+        if (getState()?.revision !== stateRevision) throw Object.assign(new Error('Story State changed during the update; result discarded.'), { discard: true });
         for (const [i, fp] of fps) if (fingerprintMessage(liveChat[i]) !== fp) throw Object.assign(new Error('Messages changed during the update; result discarded.'), { discard: true });
 
         // ── parse → validate → apply → validate whole state ──
@@ -273,7 +275,7 @@ export async function runReconcile({ manual = false } = {}) {
             retryChat = key;
             retryAfterPending = (plan?.aiPending ?? 0) + getInterval();
             try { await setLastResult({ time: nowIso(), status: 'error', method: settings.reconcileMethod, window: plan ? [plan.start, plan.end] : null, changes: 0, dropped: 0, summary: clip(rec.message, 200) }); } catch { /* ignore */ }
-            toast('error', `State update failed — previous state kept. ${clip(rec.message, 220)}`);
+            toast('error', `State update failed — check persistence status; previous state kept unless a save failed. ${clip(rec.message, 220)}`);
         } else if (manual) toast('warning', rec.message);
         return { status: rec.status, message: rec.message };
     } finally {

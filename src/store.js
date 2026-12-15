@@ -1,9 +1,9 @@
 /**
  * store.js — per-chat persistence, snapshots, rollback and consistency checking.
  *
- * ALL story state lives in `chatMetadata[EXT_ID]` of the CURRENT chat:
+ * Authoritative live state lives in `chatMetadata[EXT_ID]` of the CURRENT chat:
  *   { v, owner, config:{enabled,autoReconcile,interval}, state, snapshots[], last_result, needs_review }
- * Global extension settings hold UI preferences only.
+ * A full browser journal and bounded current-state account recovery mirror are keyed to the exact chat file.
  *
  * Isolation between chats/branches:
  *  - ST creates branches/checkpoints with fresh metadata ({main_chat, integrity}); our state is therefore
@@ -21,6 +21,8 @@ import { createEmptyState, validateState } from './schema.js';
 import { migrateMeta } from './migrate.js';
 import { clone, uid, nowIso, fingerprintMessage, plural } from './util.js';
 import { dbgLog } from './debug.js';
+import { identity, recover, journal, setStatus, getStatus, sameJson } from './durability.js';
+export const getPersistenceStatus = () => getStatus(getCtx());
 
 // ───────────────────────────── change notification ─────────────────────────────
 const listeners = new Set();
@@ -38,24 +40,35 @@ export function ownerId(ctx = getCtx()) {
     return String(ctx.chatMetadata?.integrity || ctx.getCurrentChatId?.() || '');
 }
 export function chatKey(ctx = getCtx()) {
-    return `${ownerId(ctx)}|${ctx.getCurrentChatId?.() ?? ''}`;
+    return identity(ctx)?.key || `${ownerId(ctx)}|${ctx.getCurrentChatId?.() ?? ''}`;
 }
 
 // ───────────────────────────── load / migrate ─────────────────────────────
 const verified = new WeakMap(); // chatMetadata objects already migrated/ownership-checked
 let loadError = null;
+const needsResync = new Set();
 export const getLoadError = () => loadError;
 
 function ensureLoaded(ctx) {
     const cm = ctx.chatMetadata;
-    if (!cm || (verified.has(cm) && verified.get(cm) === cm[EXT_ID])) return;
-    verified.set(cm, cm[EXT_ID]);
+    const key = chatKey(ctx);
+    if (!cm) { loadError = null; return; }
+    const cached = verified.get(cm);
+    if (cm[EXT_ID] && cached?.key === key && cached?.raw === cm[EXT_ID]) { loadError = cached.error || null; return; }
     loadError = null;
-    const raw = cm[EXT_ID];
+    const rawOnServer = cm[EXT_ID];
+    let recovered = recover(ctx, rawOnServer);
+    if (recovered && !migrateMeta(recovered).meta) {
+        dbgLog('error', 'Unreadable recovery copy; preserving server metadata.');
+        recovered = null;
+    }
+    const raw = recovered || rawOnServer;
+    verified.set(cm, { key, raw: rawOnServer });
     if (!raw) return;
     const { meta, notes } = migrateMeta(raw);
     if (!meta) {
         loadError = notes.join(' ');
+        verified.set(cm, { key, raw: rawOnServer, error: loadError });
         dbgLog('error', 'Stored story state could not be read; left untouched.', notes);
         toast('error', `Stored Story State could not be read and was left untouched. ${notes[0] ?? ''}`);
         return;
@@ -71,9 +84,9 @@ function ensureLoaded(ctx) {
     }
     if (!meta.owner) { meta.owner = me; changed = true; }
     cm[EXT_ID] = meta;
-    verified.set(cm, meta);
+    verified.set(cm, { key, raw: meta });
     if (notes.length) dbgLog('info', 'Meta migration notes', notes);
-    if (changed) persist(ctx);
+    if (changed || recovered || !rawOnServer?.persist_seq) needsResync.add(key);
 }
 
 /** Current chat's metadata envelope, or null when the chat has not been initialised. */
@@ -98,88 +111,120 @@ export async function initMeta(protagonistName = 'Dragon') {
     ensureLoaded(ctx);
     if (loadError) throw new Error(`Stored state is unreadable: ${loadError}`);
     if (ctx.chatMetadata[EXT_ID]) return ctx.chatMetadata[EXT_ID];
+    if (!identity(ctx) && typeof document !== 'undefined') throw new Error('No stable chat filename. Open an existing saved chat before initialising.');
     ctx.chatMetadata[EXT_ID] = {
-        v: META_VERSION, owner: ownerId(ctx),
+        v: META_VERSION, owner: ownerId(ctx), persist_seq: 0,
         config: { enabled: true, autoReconcile: true, interval: null },
         state: createEmptyState(protagonistName), snapshots: [], last_result: null, needs_review: false, examined: null,
     };
-    await persist(ctx);
-    emitChange();
+    await requirePersist(ctx);
+    if (chatKey(getCtx()) !== chatKey(ctx)) throw new Error('Chat changed during initialization. State was saved to the original chat.');
     return ctx.chatMetadata[EXT_ID];
 }
 
-// Read back the server's chat header rather than trusting a possibly debounced save.
+// Read back the exact server chat header; handle both array and wrapped API responses.
 async function readSavedEnvelope(ctx) {
-    const id = ctx.getCurrentChatId?.();
+    const id = identity(ctx);
     const ch = ctx.characters?.[ctx.characterId];
-    if (!id || !ctx.getRequestHeaders || (!ctx.groupId && !ch)) return undefined;
-    const url = ctx.groupId ? '/api/chats/group/get' : '/api/chats/get';
-    const body = ctx.groupId ? { id } : {
-        ch_name: ch.name, avatar_url: ch.avatar, file_name: String(id).replace(/\.jsonl$/, ''),
-    };
+    if (!id || !ctx.getRequestHeaders) return undefined;
+    const url = id.group ? '/api/chats/group/get' : '/api/chats/get';
+    const body = id.group ? { id: id.id } : { ch_name: ch.name, avatar_url: id.avatar, file_name: id.id };
     const res = await fetch(url, { method: 'POST', headers: ctx.getRequestHeaders(), cache: 'no-store', body: JSON.stringify(body) });
     if (!res.ok) throw new Error(`Chat readback failed (${res.status})`);
     const data = await res.json();
-    return Array.isArray(data) ? (data[0]?.chat_metadata?.[EXT_ID] ?? null) : null;
+    const arr = Array.isArray(data) ? data : (data?.chat ?? data?.data);
+    return Array.isArray(arr) ? (arr[0]?.chat_metadata?.[EXT_ID] ?? null) : null;
 }
 
+// Serialise server saves per chat; the journal is synchronous and is written before queuing.
+const pending = new Map();
 export async function persist(ctx = getCtx()) {
-    const key = chatKey(ctx);
-    const cm = ctx.chatMetadata;
-    const expected = JSON.stringify(cm?.[EXT_ID]);
+    const key = chatKey(ctx), cm = ctx.chatMetadata, meta = cm?.[EXT_ID];
+    if (!meta) return false;
     const sameChat = () => chatKey(getCtx()) === key && getCtx().chatMetadata === cm;
-    try {
-        if (!sameChat()) throw new Error('Chat switched before save');
-        await ctx.saveMetadata();
-        // Some ST versions defer metadata saves or skip greeting-only chats.
-        // Prefer the exposed full-chat save when available; never write a raw chat
-        // file ourselves, since that could bypass ST's integrity protections.
-        if (typeof ctx.saveChatConditional === 'function' && sameChat()) await ctx.saveChatConditional();
-        else if (typeof ctx.saveChat === 'function' && sameChat()) await ctx.saveChat();
-        for (const delay of [0, 350, 900, 1800]) {
-            if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-            if (!sameChat()) throw new Error('Chat switched during save verification');
-            if (JSON.stringify(cm[EXT_ID]) !== expected) return true; // newer save supersedes this one
-            const saved = await readSavedEnvelope(ctx);
-            if (saved === undefined) {
-                dbgLog('warn', 'Server readback unavailable in this context; save not independently verified.');
-                if (typeof document !== 'undefined') throw new Error('Chat identity or request headers unavailable for verification');
-                return true; // headless test context
+    if (!sameChat()) return false;
+    meta.persist_seq = (Number.isSafeInteger(meta.persist_seq) ? meta.persist_seq : 0) + 1;
+    const expected = clone(meta);
+    const backup = journal(ctx, expected);
+    setStatus(ctx, backup.local ? 'Browser recovery saved; checking server chat header…' : 'Checking server chat header…');
+    const previous = pending.get(key) || Promise.resolve();
+    const task = previous.catch(() => {}).then(async () => {
+        // The newest queued write will save the latest state. Older writes cannot overwrite it.
+        const superseded = () => sameChat() && cm[EXT_ID]?.persist_seq !== expected.persist_seq;
+        let error = '';
+        try {
+            if (!sameChat()) throw new Error('Chat switched before server save');
+            if (superseded()) return backup.local;
+            await ctx.saveMetadata?.();
+            if (!sameChat()) throw new Error('Chat switched during server save');
+            if (typeof ctx.saveChatConditional === 'function') await ctx.saveChatConditional();
+            else if (typeof ctx.saveChat === 'function') await ctx.saveChat();
+            for (const delay of [0, 300, 800, 1500]) {
+                if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+                if (!sameChat()) throw new Error('Chat switched during readback');
+                if (superseded()) return backup.local;
+                const saved = await readSavedEnvelope(ctx);
+                if (saved === undefined) {
+                    if (typeof document === 'undefined' && !globalThis.localStorage) return true; // original headless mocks only
+                    throw new Error('Server readback unavailable');
+                }
+                if (sameJson(saved, expected)) {
+                    setStatus(ctx, `Saved and verified in server chat file${backup.local ? ' + browser recovery' : ''}.`);
+                    dbgLog('info', 'Story State verified in server chat file.');
+                    return true;
+                }
             }
-            if (JSON.stringify(saved) === expected) {
-                dbgLog('info', 'Story State verified in server chat file.');
-                return true;
-            }
+            throw new Error('Server chat header differs from saved Story State');
+        } catch (e) { error = String(e.message || e); }
+        if (backup.local) {
+            if (sameChat() && !superseded()) setStatus(ctx, `Saved to browser recovery; server chat header not verified (${error}). Export for portability.`);
+            dbgLog('warn', 'Server persistence not verified; browser recovery journal saved.', error);
+            return true;
         }
-        throw new Error('Server chat header does not contain the saved Story State. Export the state before refreshing.');
-    } catch (e) {
-        console.error('[Essentia] saveMetadata failed', e);
-        dbgLog('error', 'Story State persistence failed', String(e));
-        toast('error', `Story State save could not be verified: ${e.message}. Export the state before refreshing.`);
+        // Account mirror is queued by ST, not verified; never call it a confirmed save.
+        if (sameChat() && !superseded()) setStatus(ctx, `SAVE NOT VERIFIED: ${error}. ${backup.reason || ''} Export before refreshing.`);
+        dbgLog('error', 'Story State persistence failed', error);
+        toast('error', `Story State save could not be verified: ${error}. Export before refreshing.`);
         return false;
-    }
+    });
+    pending.set(key, task);
+    try { return await task; }
+    finally { if (pending.get(key) === task) pending.delete(key); }
+}
+async function requirePersist(ctx = getCtx()) {
+    const saved = await persist(ctx);
+    emitChange();
+    if (!saved) throw new Error('Story State is in memory but neither server nor browser storage could be verified. Export before refreshing.');
+    return saved;
+}
+/** Called after CHAT_CHANGED/APP_READY, never during a read or render. */
+export async function resyncRecovered() {
+    if (!getMeta()) return;
+    const key = chatKey();
+    if (!needsResync.delete(key)) return;
+    await requirePersist();
 }
 
 export async function setConfig(patch) {
     const meta = getMeta(); if (!meta) return;
     Object.assign(meta.config, patch);
-    await persist(); emitChange();
+    await requirePersist();
 }
 export async function setLastResult(summary) {
     const meta = getMeta(); if (!meta) return;
     meta.last_result = summary;
-    await persist(); emitChange();
+    await requirePersist();
 }
 /** Remember that messages up to `anchor` were examined with no resulting change (no snapshot/revision bump). */
 export async function setExamined(anchor, lastResult) {
     const meta = getMeta(); if (!meta) return;
     meta.examined = anchor && anchor.index >= 0 ? anchor : null;
     if (lastResult) meta.last_result = lastResult;
-    await persist(); emitChange();
+    await requirePersist();
 }
 export async function setNeedsReview(flag) {
     const meta = getMeta(); if (!meta || meta.needs_review === flag) return;
-    meta.needs_review = flag; await persist(); emitChange();
+    meta.needs_review = flag; await requirePersist();
 }
 
 // ───────────────────────────── snapshots / commits ─────────────────────────────
@@ -195,9 +240,7 @@ async function replaceState(meta, next) {
     next.updated_at = nowIso();
     meta.state = next;
     meta.examined = null; // any state replacement invalidates the "examined, unchanged" pointer
-    const saved = await persist();
-    emitChange();
-    if (!saved) throw new Error("Story State is in memory but server persistence could not be verified. Export before refreshing.");
+    await requirePersist();
 }
 
 /**
@@ -250,7 +293,7 @@ export async function restoreSnapshot(snapId, { auto = false } = {}) {
 export async function deleteSnapshot(snapId) {
     const meta = getMeta(); if (!meta) return;
     meta.snapshots = meta.snapshots.filter(s => s.id !== snapId);
-    await persist(); emitChange();
+    await requirePersist();
 }
 
 // ───────────────────────────── consistency (deletes / edits / swipes / branches) ─────────────────────────────
@@ -342,7 +385,11 @@ export async function fetchParentEnvelope() {
  */
 export async function importEnvelope(rawEnvelope, { adoptSnapshots = true, label = 'Import' } = {}) {
     const ctx = getCtx();
+    const key = chatKey(ctx);
+    const validated = migrateMeta(rawEnvelope);
+    if (!validated.meta) throw new StateValidationError(validated.notes);
     await initMeta();
+    if (key !== chatKey()) throw new Error('Chat changed while importing. Import cancelled.');
     const meta = getMeta();
     const { meta: incoming, notes } = migrateMeta({ ...rawEnvelope, owner: meta.owner, config: meta.config });
     if (!incoming) throw new StateValidationError(notes);

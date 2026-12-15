@@ -84,6 +84,7 @@ export function migrateMeta(meta) {
     if (!isPlainObject(meta)) return { meta: null, notes: ['No metadata.'] };
     const out = {
         v: META_VERSION,
+        persist_seq: Number.isSafeInteger(meta.persist_seq) && meta.persist_seq >= 0 ? meta.persist_seq : 0,
         owner: typeof meta.owner === 'string' ? meta.owner : null,
         config: {
             enabled: typeof meta.config?.enabled === 'boolean' ? meta.config.enabled : true,

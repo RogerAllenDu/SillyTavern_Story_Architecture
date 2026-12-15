@@ -3,10 +3,10 @@
  * No SillyTavern imports here so the file can be unit-tested in plain Node.
  */
 
-/** Key used both in extensionSettings (UI preferences only) and in chatMetadata (all story state). */
+/** Key used both in extensionSettings (UI preferences only) and in chatMetadata (authoritative live story state). */
 export const EXT_ID = 'essentia_story_architecture';
 export const EXT_NAME = 'Essentia Story Architecture';
-export const EXT_VERSION = '1.0.5';
+export const EXT_VERSION = '1.1.0';
 
 /** Version of the story-state shape. Bump together with a new entry in migrate.js. */
 export const STATE_SCHEMA_VERSION = 1;

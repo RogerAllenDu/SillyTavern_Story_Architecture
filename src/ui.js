@@ -85,7 +85,7 @@ async function jsonEditPopup({ title, text, onSave, extraTop }) {
         try { await onSave(current); return true; }
         catch (e) {
             const detail = e instanceof store.StateValidationError ? e.errors.slice(0, 5).join('\n') : String(e?.message ?? e);
-            toast('error', `Not saved — nothing changed.\n${detail}`);
+            toast('error', `Save/edit failed — check the persistence status; export any in-memory changes.\n${detail}`);
         }
     }
 }
@@ -118,12 +118,14 @@ const THREAD_FORM = (arcs) => [
 ];
 // ───────────────────────────── actions invoked by the panel ─────────────────────────────
 async function doInit() {
+    const key = store.chatKey();
     const v = await formPopup('Initialise Story State for this chat', [
         { key: 'name', label: 'Protagonist name (player-controlled)', hint: 'The extension will never write this character’s thoughts, feelings, choices or consent.' },
         { key: 'title', label: 'Series title (optional)' },
         { key: 'series_objective', label: 'Series objective (optional)', type: 'textarea' },
     ], { name: 'Dragon' }, { okButton: 'Initialise' });
     if (!v) return;
+    if (key !== store.chatKey()) throw new Error('Chat changed; initialization cancelled.');
     await store.initMeta(v.name || 'Dragon');
     await A.editSeriesBible({ protagonist_name: v.name || 'Dragon', title: v.title, series_objective: v.series_objective });
     toast('success', 'Story State initialised for this chat.');
@@ -232,18 +234,21 @@ async function openSectionEditor() {
 
 async function openImportExport() {
     const meta = store.getMeta();
+    const key = store.chatKey();
     const fileInput = el('input', { type: 'file', accept: '.json,application/json', style: 'display:none' });
     fileInput.addEventListener('change', () => safe(async () => {
         const f = fileInput.files?.[0]; if (!f) return;
-        const r = await A.importFromText(await f.text());
+        const text = await f.text();
+        if (key !== store.chatKey()) throw new Error('Chat changed; import cancelled.');
+        const r = await A.importFromText(text);
         toast('success', `Imported. Consistency check: ${r.consistency}.`);
     }));
     const root = el('div', { class: 'ess-form' }, el('h3', { text: 'Import / Export' }),
         el('p', { class: 'ess-hint', text: 'Exports contain the structured state (and optionally snapshots). Imports are migrated and validated before anything is changed; the current state is snapshotted first.' }),
         el('div', { class: 'ess-row-btns ess-wrap' },
-            btn('Download export', 'x', { onclick: () => safe(async () => { download(`essentia-story-state-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(A.buildExport({ includeSnapshots: true }), null, 2)); }) }),
-            btn('Download (no snapshots)', 'x', { onclick: () => safe(async () => { download(`essentia-story-state-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(A.buildExport({ includeSnapshots: false }), null, 2)); }) }),
-            btn('Copy JSON', 'x', { onclick: () => safe(async () => { await navigator.clipboard.writeText(JSON.stringify(A.buildExport(), null, 2)); toast('success', 'Copied.'); }) }),
+            meta && btn('Download export', 'x', { onclick: () => safe(async () => { download(`essentia-story-state-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(A.buildExport({ includeSnapshots: true }), null, 2)); }) }),
+            meta && btn('Download (no snapshots)', 'x', { onclick: () => safe(async () => { download(`essentia-story-state-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(A.buildExport({ includeSnapshots: false }), null, 2)); }) }),
+            meta && btn('Copy JSON', 'x', { onclick: () => safe(async () => { await navigator.clipboard.writeText(JSON.stringify(A.buildExport(), null, 2)); toast('success', 'Copied.'); }) }),
             btn('Import file…', 'x', { onclick: () => fileInput.click() }),
             btn('Import pasted JSON…', 'x', { onclick: () => safe(async () => { await jsonEditPopup({ title: 'Paste exported JSON', text: '', onSave: async (t) => { const r = await A.importFromText(t); toast('success', `Imported. Consistency check: ${r.consistency}.`); } }); }) }),
             getCtx().chatMetadata?.main_chat && btn('Import from parent chat', 'x', { onclick: () => safe(async () => {
@@ -282,10 +287,13 @@ function renderBody() {
     bodyEl.replaceChildren();
     const meta = store.getMeta();
     const err = store.getLoadError();
+    const storage = store.getPersistenceStatus();
+    bodyEl.append(el('div', { class: 'ess-foot', text: `v${EXT_VERSION} · ${storage.avatar || 'No character'} · ${storage.id || 'No chat'}` }));
+    if (meta) bodyEl.append(el('div', { class: storage.text.startsWith('SAVE NOT VERIFIED') ? 'ess-warn' : 'ess-foot', text: storage.text }));
     if (err) { bodyEl.append(el('div', { class: 'ess-warn', text: `Stored state unreadable (left untouched): ${err}` })); return; }
     if (!meta) {
         bodyEl.append(el('p', { class: 'ess-sub', text: 'This chat has no Story State. State is stored per chat and is never shared between chats or branches.' }),
-            btn('Initialise for this chat', 'init'));
+            btn('Initialise for this chat', 'init'), btn('Import/Export', 'io'));
         if (getCtx().chatMetadata?.main_chat) bodyEl.append(btn('Import from parent chat', 'import-parent'));
         return;
     }
@@ -429,7 +437,7 @@ function buildSettingsDrawer() {
         el('div', { class: 'inline-drawer' },
             el('div', { class: 'inline-drawer-toggle inline-drawer-header' }, el('b', { text: `${EXT_NAME} v${EXT_VERSION}` }), el('div', { class: 'inline-drawer-icon fa-solid fa-circle-chevron-down down' })),
             el('div', { class: 'inline-drawer-content' },
-                el('p', { class: 'ess-hint', text: 'Story state is stored per chat (chat metadata). These are only global preferences. Open the panel to initialise a chat.' }),
+                el('p', { class: 'ess-hint', text: 'Story state is stored per chat. A browser journal and bounded account recovery copy protect against failed chat-metadata saves.' }),
                 el('div', { class: 'ess-row-btns ess-wrap' }, btn('Toggle panel', 'x', { onclick: togglePanel })),
                 crow('Extension enabled', chk('masterEnabled')),
                 row('Default auto-update interval (AI replies)', num('interval', 1, 50)),

@@ -1,4 +1,4 @@
-# Essentia Story Architecture (SillyTavern UI extension) — v1.0.5
+# Essentia Story Architecture (SillyTavern UI extension) — v1.1.0
 
 A **story-state manager**, not an author. It keeps the *structure* of an ongoing fantasy novel (series objective, arcs,
 threads, character arcs, heroine relationship states, progression, factions, continuity) in the **current chat's metadata**,
@@ -34,6 +34,7 @@ essentia-story-architecture/
 │   ├── inject.js          compact budgeted Story State text + ST injection helpers
 │   ├── interceptor.js     per-generation logic (verify → render → inject; clears on quiet)
 │   ├── store.js           chat-metadata persistence, snapshots, rollback, branch handling
+│   ├── durability.js      per-chat recovery journal and account recovery mirror
 │   ├── reconcile.js       scheduling, prompt, quiet/raw generation, validate, commit
 │   ├── actions.js         manual controls (edit/archive/resolve/restore/import/export)
 │   ├── ui.js              settings drawer, floating compact panel, manager popups, debug view
@@ -48,7 +49,7 @@ essentia-story-architecture/
 
 | Requirement | Implementation |
 |---|---|
-| 1 State in chat metadata only | `chatMetadata["essentia_story_architecture"]` = `{state, snapshots, config, …}`; global settings hold UI prefs only (tested) |
+| 1 Per-chat state | `chatMetadata["essentia_story_architecture"]` is primary. v1.1.0 adds a per-account, exact-chat-keyed browser journal and bounded current-state recovery mirror. |
 | 2 Bible, arcs, threads, character arcs, heroines, progression, factions, continuity | `schema.js` state shape (v1) |
 | 3 Compact delimited injection every normal generation | `[STORY STATE … ] … [/STORY STATE]` via `setExtensionPrompt`, set by the manifest `generate_interceptor` |
 | 4 Never whole history / lore | Only current, active items; per-section caps; relevance ranking (pinned + names in the last 6 messages); character budget; bible = title, objective, tone, N rules |
@@ -98,10 +99,18 @@ settle-latest-reply, agency guard, debug.
 **Debug mode** adds a *Debug* button: exact text injected on the last generation (with budget stats), the latest update result
 (window, schema used, raw model output, parsed JSON, dropped items + reasons, warnings, changes), the prompt sent, and an event log.
 
+## v1.1.0 persistence repair
+
+- Native chat metadata remains primary; the exact same character/group and saved chat ID are used for each recovery record. The panel displays these identifiers and the extension version.
+- Every write (initialization, import, manual edit, automatic/manual reconcile, no-op coverage, config, snapshots) gets a monotonic persistence sequence. A synchronous browser journal stores the full envelope before any awaited native save. A bounded, separately keyed account-settings mirror stores current state/config/coverage/result without snapshot history. It is queued with ST's documented settings save; it is not independently server-verified.
+- On reload, validate and restore a newer recovery copy if native metadata is missing or stale. No global shared story state or fallback based on character display name. New chats and branches remain separate.
+- Native save/readback is verified independently, and reports the verified server status or browser-only status. If neither can be verified, an explicit save error is shown. If the local browser is cleared or a different device is used and native metadata never saved, the account mirror can recover the current state but not its full snapshots. Export periodically when the panel reports browser recovery only.
+- Settings mirror cap: 200,000 serialized characters per record and 1,000,000 total. If the cap is reached, the full browser journal and native metadata remain available, and a warning is logged. Browser quotas/blocked storage can prevent recovery; the UI will not claim success without verified native or browser persistence.
+- A lost/renamed chat filename cannot be safely identified as the same chat. Open the exact saved chat; do not create a new greeting-only chat on each refresh. The corrected full V3 backup repairs the mismatched avatar filename, saved chat pointer, and chat folder.
+
 ## Known limitations (read these)
 
-* **Not run inside a live SillyTavern/browser here.** Logic is covered by 62 automated tests (pure modules + a fake ST context), and every ST
-  API was checked against the real source, but the UI (panel/popups) has not been clicked through. Follow `TESTING.md` once.
+* **Not run inside a live SillyTavern/browser here.** Logic is covered by 38 unit tests, 26 mocked integration tests, and 8 process-restart/persistence scenarios. The live SillyTavern UI and server were not available for this revision. Follow `TESTING.md` once.
 * **Quiet update uses the chat context**: `generateQuietPrompt` sends your normal prompt (character card, history) plus the update prompt, so a
   roleplay-leaning model may occasionally answer in prose → rejected by validation, previous state kept. Use **Raw** for an isolated prompt.
   Set the update response length high enough (default 1800); truncated JSON is rejected.

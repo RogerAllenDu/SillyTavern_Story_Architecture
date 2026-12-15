@@ -8,7 +8,7 @@
  */
 import { getCtx, getSettings } from './src/ctx.js';
 import { runInterceptor } from './src/interceptor.js';
-import { bumpEpoch, getMeta, verifyConsistency, getLoadError, chatKey, isActive } from './src/store.js';
+import { bumpEpoch, getMeta, verifyConsistency, getLoadError, chatKey, isActive, resyncRecovered } from './src/store.js';
 import { clearInjection } from './src/inject.js';
 import { scheduleAutoReconcile, onGenerationStarted, onGenerationEnded, resetRuntime } from './src/reconcile.js';
 import { mountUi, refreshPanel } from './src/ui.js';
@@ -37,7 +37,7 @@ async function onChatChanged() {
     bumpEpoch();
     resetRuntime();
     clearInjection(getSettings());
-    if (getMeta()) await verifyConsistency();
+    if (getMeta()) { await resyncRecovered(); await verifyConsistency(); }
     else if (!getLoadError() && getCtx().chatMetadata?.main_chat && getSettings().masterEnabled) {
         const key = chatKey();
         if (!hintedBranches.has(key)) {
@@ -55,7 +55,7 @@ async function onChatChanged() {
     eventSource.on(event_types.APP_READY, guard('app_ready', async () => { mountUi(); await onChatChanged(); }));
     // If the extension loads after APP_READY already fired, mount immediately.
     if (document.querySelector('#extensions_settings2') && !document.querySelector('#essentia-panel')) {
-        try { mountUi(); } catch (e) { console.error('[Essentia] mount failed', e); }
+        try { mountUi(); void guard('late-app-ready', onChatChanged)(); } catch (e) { console.error('[Essentia] mount failed', e); }
     }
 
     eventSource.on(event_types.CHAT_CHANGED, guard('chat_changed', onChatChanged));
