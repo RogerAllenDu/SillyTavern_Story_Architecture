@@ -1,3 +1,4 @@
+import { supportsNovelMode } from './novel-mode.js';
 /**
  * proposal.js — parsing, local validation and application of the model's reconciliation proposal.
  *
@@ -301,7 +302,7 @@ export function applyProposal(state, proposal) {
         const f = u.fields;
         if (f.status) arc.status = f.status;
         if (f.immediate_objective) arc.immediate_objective = f.immediate_objective;
-        if (f.summary) arc.summary = f.summary;
+        if (f.summary && !(supportsNovelMode(s) && arc.origin === 'manual')) arc.summary = f.summary;
         if (f.add_completed_beats) {
             for (const b of f.add_completed_beats) if (!arc.completed_beats.includes(b)) arc.completed_beats.push(b);
             arc.completed_beats = arc.completed_beats.slice(-LIMITS.completedBeats);

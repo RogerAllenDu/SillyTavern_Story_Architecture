@@ -5,6 +5,7 @@ import { migrateState } from '../src/migrate.js';
 import { parseModelJson, validateProposal, applyProposal, buildAgencyRegex } from '../src/proposal.js';
 import { buildStoryStateText } from '../src/inject.js';
 import { anchorConsistent, makeAnchor } from '../src/store.js';
+import { controlMode, isContinueCommand, NOVEL_MODE_MARKER } from '../src/novel-mode.js';
 
 let pass = 0, fail = 0;
 const t = (name, fn) => { try { fn(); pass++; console.log(`  ok  ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n       ${e.message}`); } };
@@ -217,5 +218,28 @@ t('schema variants', () => {
     walk(portable.value, n => { if (n.type === 'string') assert.ok(!('enum' in n), 'portable schema must not send empty-string enums'); });
 });
 
+t('V4 explicit empty-send and native Continue delegate; other instructions do not', () => {
+    const state = sampleState(); state.series_bible.notes = NOVEL_MODE_MARKER;
+    assert.equal(controlMode(state, [{is_user:true,mes:'[NOVEL CONTINUE]'}], 'normal'), 'delegated');
+    assert.equal(controlMode(state, [{is_user:true,mes:'continue'}], 'normal'), 'delegated');
+    assert.equal(controlMode(state, [{is_user:true,mes:'Go to the bank'}], 'normal'), 'conditional');
+    assert.equal(controlMode(state, [{is_user:false,mes:'scene'}], 'continue'), 'delegated');
+    assert.equal(controlMode(sampleState(), [{is_user:true,mes:'continue'}], 'normal'), 'direct');
+    assert.equal(isContinueCommand('I continue my investigation'), false);
+});
+t('V4 injected guidance permits only bounded delegation, V3 remains direct', () => {
+    const state = sampleState(); state.series_bible.notes = NOVEL_MODE_MARKER;
+    const a = buildStoryStateText(state, {mode:'delegated',maxChars:6500}).text;
+    assert.match(a, /Delegated novel continuation requested/); assert.match(a, /Never invent intimate consent/);
+    assert.doesNotMatch(a, /must never be written for Dragon/);
+    assert.match(buildStoryStateText(sampleState()).text, /must never be written for Dragon/);
+});
+t('V4 reconciliation preserves manual arc spine while updating scene step and beats', () => {
+    const state = sampleState(); state.series_bible.notes = NOVEL_MODE_MARKER;
+    const r = validateProposal(prop({arc_updates:[{arc_id:'arc_a',summary:'A conversation with a clerk',immediate_objective:'Get the record',add_completed_beats:['Spoke with clerk'],evidence:[4]}]}),ctx(state));
+    const out = applyProposal(state,r.proposal).state;
+    assert.equal(out.arcs[0].summary,'Claim the throne'); assert.equal(out.arcs[0].immediate_objective,'Get the record');
+    assert.ok(out.arcs[0].completed_beats.includes('Spoke with clerk'));
+});
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

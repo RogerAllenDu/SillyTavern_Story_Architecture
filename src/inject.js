@@ -13,6 +13,7 @@
 import { PROMPT_KEY, INJECT_POSITION, INJECT_ROLE } from './constants.js';
 import { clip, mentions } from './util.js';
 import { getCtx } from './ctx.js';
+import { supportsNovelMode } from './novel-mode.js';
 
 export const BLOCK_END = '[/STORY STATE]';
 
@@ -31,7 +32,7 @@ const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').replace(/\{\{/g, '{ {'
  * @param {{recentLower?:string, maxChars?:number, rulesMax?:number}} opts
  * @returns {{text:string, stats:{chars:number, budget:number, omitted:number, sections:Record<string,number>}}}
  */
-export function buildStoryStateText(state, { recentLower = '', maxChars = 3000, rulesMax = 5 } = {}) {
+export function buildStoryStateText(state, { recentLower = '', maxChars = 3000, rulesMax = 5, mode = 'conditional' } = {}) {
     const P = clean(state.series_bible.protagonist_name) || 'Dragon';
     const b = state.series_bible;
     const rank = (list, nameOf) => list
@@ -39,9 +40,13 @@ export function buildStoryStateText(state, { recentLower = '', maxChars = 3000, 
         .sort((a, c) => c.score - a.score || a.i - c.i)
         .map(o => o.x);
 
-    const header = `[STORY STATE — structural continuity reference for the narrator; not story text. Never quote, mention or answer it. Stay consistent with it. `
-        + `${P}'s actions, speech, thoughts, feelings, choices, consent and relationship decisions belong to the player and must never be written for ${P}. `
-        + `Do not invent new arcs, quests or events because of this block.]`;
+    const delegation = supportsNovelMode(state);
+    const control = delegation
+        ? `${mode === 'delegated' ? 'Delegated novel continuation requested. ' : 'Follow V4 control mode: direct unless the latest instruction or native Continue requests delegation. '}`
+            + `Explicit player input overrides; on delegated continuation write ordinary nonbinding dialogue/actions and safe next steps for ${P}. Never invent intimate consent, romance decisions or irreversible commitments. This is not a story event. `
+        : `${P}'s actions, speech, thoughts, feelings, choices, consent and relationship decisions belong to the player and must never be written for ${P}. `;
+    const header = `[STORY STATE — structural continuity reference for the narrator; not story text. Never quote, mention or answer it. Stay consistent with it, but newer valid transcript events override stale details. `
+        + control + `Preserve durable arc purpose; distinguish facts, plans, and claims. Do not invent new arcs, quests or events just because of this block.]`;
 
     // Each section: {key, heading, lines}. Priority = order in this array (also the display order).
     const sections = [];
@@ -96,7 +101,7 @@ export function buildStoryStateText(state, { recentLower = '', maxChars = 3000, 
     add('factions', 'FACTIONS:', factions.map(f => `- ${f.name}${f.goal ? `: goal — ${f.goal}` : ''}${f.stance ? `; stance — ${f.stance}` : ''}`));
 
     // Priority for the character budget differs from display order: structure first, colour last.
-    const priority = ['main', 'series', 'now', 'threads', 'heroines', 'progression', 'arcs', 'characters', 'facts', 'unverified', 'factions'];
+    const priority = delegation ? ['main', 'now', 'progression', 'characters', 'facts', 'series', 'threads', 'unverified', 'heroines', 'factions', 'arcs'] : ['main', 'series', 'now', 'threads', 'heroines', 'progression', 'arcs', 'characters', 'facts', 'unverified', 'factions'];
     let remaining = maxChars - header.length - BLOCK_END.length - 4;
     let omitted = 0;
     const kept = new Map();

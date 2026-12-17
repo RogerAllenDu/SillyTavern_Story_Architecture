@@ -13,6 +13,7 @@ import { buildProposalJsonSchema, validateState } from './schema.js';
 import { parseModelJson, validateProposal, applyProposal } from './proposal.js';
 import { clip, fingerprintMessage, nowIso } from './util.js';
 import { recordReconcile, dbgLog } from './debug.js';
+import { supportsNovelMode, isContinueCommand } from './novel-mode.js';
 
 // ───────────────────────────── runtime flags ─────────────────────────────
 let inFlight = false;
@@ -136,20 +137,23 @@ export function buildReconcilePrompt({ state, chat, indices, messageCharCap }) {
         '',
         'RULES',
         '1. Record only what the transcript explicitly shows. Do not infer, predict, embellish or fill gaps.',
-        `2. ${P} is controlled by the player. NEVER record ${P}'s thoughts, feelings, intentions, choices, consent or relationship decisions, and never invent his actions or speech. Heroine entries describe the heroine's side and what visibly happened on the page only.`,
+        supportsNovelMode(state)
+            ? `2. ${P} is directly controlled by the player except when they request delegated novel continuation. Record ordinary actions and dialogue explicitly shown in the resulting assistant prose, and player-authored events, without inventing anything. Never infer thoughts, feelings, intentions, consent or relationship decisions. A continuation command is not an in-world act. Heroine entries describe the heroine's side and visibly established facts only.`
+            : `2. ${P} is controlled by the player. NEVER record ${P}'s thoughts, feelings, intentions, choices, consent or relationship decisions, and never invent his actions or speech. Heroine entries describe the heroine's side and what visibly happened on the page only.`,
         '3. Do NOT create arcs, quests, objectives, encounters or future events, and do not suggest what should happen next. Update EXISTING arcs via arc_updates. A predeclared planned arc may be activated only when the transcript clearly shows it has become the central focus; in that case mark it active and set main_arc_id to that existing id. Do not change main_arc_id based on outline alone. Never create a new arc. Add threads, characters or facts only when they visibly appear in the transcript.',
         '4. Heroine safety: add a character to heroine_updates only if the transcript explicitly establishes that she is an adult aged 18 or older. Include that exact age. Unknown age, ambiguous age, and anyone under 18 must never be entered as a heroine; keep them only as ordinary characters/character arcs. Never infer age from appearance or behavior.',
         '5. Keep epistemic status honest. Continuity kinds: "fact" = established on the page as true; "rumor" = unconfirmed talk; "npc_claim" = one character\'s assertion (name them in "source"); "theory" = speculation; "mystery" = an open question the text raised. Never record a rumor, claim or theory as fact. Promote an entry to fact only if the transcript confirms it.',
         '6. Every item needs "evidence": the [#n] message numbers it rests on. Items without valid evidence are discarded.',
         '7. Use "" and [] for "no change". Reuse existing ids. Use id "" only for something new that the transcript introduced. Keep text terse (one clause). For main_arc_id, use an existing arc id only when switching to an evidenced active arc; otherwise use "".',
-        '8. If nothing structural changed, return no_change=true with all other fields empty.',
+        '8. Keep the arc objective and stakes distinct from the latest conversation. Preserve the arc\'s enduring purpose; do not reduce it to talking to an NPC or negotiating a price. Only change immediate_objective if the transcript shows a materially new actionable step toward the arc or a player-directed alternative. Record a local exchange in completed beats/current situation instead. For V4 manual arcs leave summary blank: their original spine is fixed; progress belongs in completed beats and current situation. Do not resolve an arc merely because a scene ended.',
+        '9. Record actual resource changes and known balance in progression and continuity. When updating progression.summary, preserve the latest known cash balance, assets and acquired abilities unless evidence changes them; retain the distinction between starting and current balance. Do not overwrite the entire resource record with a single recent event. Distinguish a request to be paid, a proposed price, a promise, and a payment actually made. Never invent cash; if transcript conflicts with prior resources, mark the contradiction for correction rather than asserting an impossible purchase. Preserve actual dates, independent character goals, deadlines, actions and consequences. If nothing structural changed, return no_change=true with all other fields empty.',
         'OUTPUT: one JSON object, nothing else (no prose, no code fences). schema_version must be 1.',
         `TEMPLATE (empty): ${emptyProposalTemplate()}`,
     ].join('\n');
 
     const transcript = indices.map(i => {
         const m = chat[i];
-        return `[#${i}] ${m.name}${m.is_user ? ' (player)' : ''}: ${clip(String(m.mes).trim(), messageCharCap)}`;
+        return `[#${i}] ${m.name}${m.is_user ? ' (player)' : ''}: ${m.is_user && supportsNovelMode(state) && isContinueCommand(m.mes) ? '(out-of-world continuation command; not an event)' : clip(String(m.mes).trim(), messageCharCap)}`;
     }).join('\n\n');
 
     const payload = [

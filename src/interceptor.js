@@ -12,6 +12,7 @@ import { getState, isActive, verifyConsistency } from './store.js';
 import { isStateEmpty } from './schema.js';
 import { buildStoryStateText, recentTextFromChat, setInjection, clearInjection, hasExtensionPromptApi, injectIntoInterceptorChat } from './inject.js';
 import { recordInjection, dbgLog } from './debug.js';
+import { controlMode } from './novel-mode.js';
 
 export async function runInterceptor(chat, type) {
     const settings = getSettings();
@@ -29,6 +30,7 @@ export async function runInterceptor(chat, type) {
             recentLower: recentTextFromChat(chat),
             maxChars: Math.max(500, Number(settings.maxInjectChars) || 3000),
             rulesMax: Math.max(0, Number(settings.bibleRulesMax) || 0),
+            mode: controlMode(state, chat, type),
         });
         let method;
         if (hasExtensionPromptApi()) { setInjection(text, settings); method = 'extension_prompt'; }

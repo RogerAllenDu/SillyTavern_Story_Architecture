@@ -1,3 +1,7 @@
+# V1.2.0 — Essentia V4 story-direction changes
+
+The v1.1.0 persistence/recovery journal and schema are unchanged. V4 chats opt into bounded novel delegation via `[ESSENTIA V4 NOVEL MODE]` in their per-chat Series Bible notes. Native Continue or `[NOVEL CONTINUE]`/`continue`/`go on`/`next` invokes it; otherwise direct player input controls the story. The extension keeps manual V4 arc summaries as a durable spine while allowing evidence-backed current objectives and completed beats to update. Existing V3 chats retain direct player control. Use blank Send (the active V4 preset replaces it with `[NOVEL CONTINUE]`) for a fresh assistant reply; native Continue may append to the previous assistant message. No timer or automatic unattended novel generation. Quiet/raw updates still reconcile visible events only.
+
 # Essentia Story Architecture (SillyTavern UI extension) — v1.1.0
 
 A **story-state manager**, not an author. It keeps the *structure* of an ongoing fantasy novel (series objective, arcs,
